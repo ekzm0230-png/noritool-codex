@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NoriTool — Codex 수정본 v4.0.5
+NoriTool — Codex 수정본 v4.0.6
 ========================================
 핵심 동작과 UI를 하나의 파일로 합친 Codex 독립판입니다.
 앞으로는 이 파일 하나만 교체하면 됩니다. config.json, monsters/ alerts/ items/
@@ -22,6 +22,8 @@ v3.1 전투 모드 (거북궁사 기준, 설정 서랍에서 끌 수 있음):
      E·R 반복 단계부터는 뷰포트 중심을 몬스터 무리에 맞추며 커서를 무리 위에 둡니다.
      3부대까지:  F1 -> 1 -> Q -> E -> 몬스터 무리 위에서 E·R 반복
      4부대 이상: E -> F1 -> 1 -> Q -> 몬스터 무리 위에서 E·R 반복
+  Q 입력 뒤 디버프가 적용될 시간을 둔 다음 공격 키를 보냅니다.
+  마지막 잔몹 1마리만 남고 다른 목표가 없을 때 일정 시간 정체되면 퇴각합니다.
   목표 무리 주변의 HP 바(빨간색 -> 피해 입으면 흰색으로 바뀌어 사라짐)가
   연속 확인에서 없어지면 다 죽은 것으로 보고 다음 무리로 커서를 옮깁니다.
   키를 누르기 전마다 전투 화면인지 다시 확인하고, 필드로 돌아오면 즉시 멈춥니다.
@@ -87,7 +89,7 @@ except Exception:
     keyboard = None
 
 # ---------------- 설정 ----------------
-VERSION = "v4.0.5"               # Codex 수정본: 미니맵 보정, 목표 우선, UI 재배치
+VERSION = "v4.0.6"               # Codex 수정본: 단독 잔몹 퇴각, Q 디버프 대기
 AUTO_UPDATE = True               # 시작할 때 Codex 전용 GitHub Release에서 새 버전을 확인 (config.json에서 끌 수 있음)
 AUTO_START = False                # v3.7 원클릭: 켜면 자동으로 사냥 시작 (config.json에서 끌 수 있음)
 UPDATE_REPOSITORY = "ekzm0230-png/noritool-codex"  # Codex 전용 중립 저장소
@@ -277,6 +279,7 @@ BATTLE_UNIT_KEY = "1"          # 순서 뒤에 누르는 부대 번호 키
 BATTLE_REPEAT_KEYS = ("e", "r")  # v3.8.9 키기록 실측: 오프닝 뒤 E -> R -> E -> R 반복
 BATTLE_REPEAT_INTERVAL = 0.12  # v3.8.9 키기록 실측 중앙값 0.117초
 BATTLE_OPEN_KEY_GAP = 0.12     # v3.8.9 키기록 실측 F1/1/Q/E 간격 0.114~0.125초
+BATTLE_Q_DEBUFF_DELAY = 0.45   # Q 디버프가 적용된 뒤 공격하도록 추가 대기
 BATTLE_MAX_TIME = 180.0        # 전투 모드 안전 상한(초). 넘으면 키 입력을 멈추고 경고 (필드 복귀까지 대기)
 
 # ---- v3.1 목표 무리 추적 (미니맵 위치 -> 본화면 커서 + HP 바) ----
@@ -321,7 +324,7 @@ BATTLE_RETREAT_KEY = "esc"     # 빠른 퇴각 키
 BATTLE_RETREAT_COUNT = 2       # 빠르게 두 번
 BATTLE_RETREAT_GAP = 0.15      # 두 번 사이 간격(초)
 BATTLE_EARLY_RETREAT = True    # v3.7.8 큰 무리가 1~2마리만 남으면 포기하고 조기 퇴각
-BATTLE_EARLY_RETREAT_MAX_LEFT = 2   # 남은 HP 바가 이 개수 이하이면 조기 퇴각 후보
+BATTLE_EARLY_RETREAT_MAX_LEFT = 1   # 마지막 잔몹 1마리만 남았을 때 조기 퇴각 후보
 BATTLE_EARLY_RETREAT_WAIT_SEC = 3.0 # 그 상태로 이 시간 안에 안 죽으면 ESC x2
 BATTLE_EARLY_RETREAT_MIN_START_BARS = 4  # 시작/최대 HP 바가 이 이상일 때만 (처음부터 소수 제외)
 BATTLE_EARLY_RETREAT_MIN_START_UNITS = 2 # 또는 시작 부대 수가 이 이상일 때만
@@ -456,7 +459,7 @@ _CONFIG_KEYS = [
     "MINIMAP_COLOR_TOL", "MINIMAP_CLUSTER_GAP", "MINIMAP_MIN_CLUSTER_PX",
     "MINIMAP_MAX_CLUSTER_W", "MINIMAP_MAX_CLUSTER_H", "MINIMAP_LINE_MIN", "MINIMAP_MAX_CLUSTER_PX", "MINIMAP_MIN_CLUSTER_FILL", "MINIMAP_MAX_CLUSTER_ASPECT", "BATTLE_CURSOR_RATIO",
     "BATTLE_SEQ_SMALL", "BATTLE_SEQ_LARGE", "BATTLE_UNIT_KEY", "BATTLE_REPEAT_KEYS",
-    "BATTLE_REPEAT_INTERVAL", "BATTLE_OPEN_KEY_GAP", "BATTLE_MAX_TIME",
+    "BATTLE_REPEAT_INTERVAL", "BATTLE_OPEN_KEY_GAP", "BATTLE_Q_DEBUFF_DELAY", "BATTLE_MAX_TIME",
     "BATTLE_VIEW_RATIO", "TARGET_OFFSET_RATIO", "TARGET_SCALE", "TARGET_TRACK_INTERVAL",
     "TARGET_CURSOR_CLAMP", "HP_RED_MIN_R", "HP_RED_DOMINANCE", "HP_WHITE_MIN",
     "HP_WHITE_MAX_SPREAD", "HP_BAR_MIN_LEN", "HP_BAR_MAX_LEN", "HP_BAR_MAX_THICK",
@@ -4839,7 +4842,8 @@ class Engine:
                     return "retreat"
             elif _mana is not None:
                 st["battle_mana_low"] = 0
-        # v3.7.8 조기 퇴각: 큰 무리가 1~2마리만 남고 안 죽으면 포기하고 ESC x2
+        # v4.0.6: 큰 전투의 마지막 잔몹 1마리만 남고 정체되면 조기 퇴각.
+        # 다른 적 목표가 함께 남아 있으면 해당 부대를 먼저 처리하도록 퇴각 보류.
         try:
             _bars = _full_hp["bars"]
             _left_bars = len(_bars)
@@ -4852,9 +4856,11 @@ class Engine:
             st["battle_peak_bars"] = max(int(st.get("battle_peak_bars", 0)), _left_bars)
             if st["battle_peak_bars"] >= int(BATTLE_EARLY_RETREAT_MIN_START_BARS):
                 st["battle_initial_big"] = True
+        _has_other_targets = len(targets) > 1
         _retreat, _low_since = early_retreat_decision(
-            bool(st.get("battle_initial_big")), _left_bars,
-            st.get("battle_low_since"), now, white_ratios=_white_ratios)
+            bool(st.get("battle_initial_big")) and not _has_other_targets,
+            _left_bars, st.get("battle_low_since"), now,
+            max_left=1, white_ratios=_white_ratios)
         if _low_since is not None and st.get("battle_low_since") is None:
             log_event(tag, f"남은 몬스터 HP 바 {_left_bars}개, 흰색 비율 "
                            f"{max(_white_ratios or [0]):.0%} (거의 안 맞음) -> "
@@ -5465,7 +5471,10 @@ class Engine:
             if st["battle_step"] >= len(st["battle_seq"]):
                 st["battle_phase"] = "repeat"
                 st["battle_repeat_idx"] = 0
-                st["battle_next_at"] = now + float(BATTLE_REPEAT_INTERVAL)
+                _after_opening = (float(BATTLE_REPEAT_INTERVAL)
+                                  + (float(BATTLE_Q_DEBUFF_DELAY)
+                                     if str(key).lower() == "q" else 0.0))
+                st["battle_next_at"] = now + _after_opening
                 st["battle_track_at"] = now + min(0.30, float(TARGET_TRACK_INTERVAL))
                 # v3.1: E·R 반복부터는 최신 화면으로 목표를 다시 잡아 커서를 옮깁니다.
                 try:
@@ -5497,7 +5506,10 @@ class Engine:
                 log_event(tag, f"R·E 반복 시작 (간격 {float(BATTLE_REPEAT_INTERVAL):.2f}초, "
                                "목표 무리 위에서 시전, 전투가 끝나면 자동으로 멈춥니다)")
             else:
-                st["battle_next_at"] = now + float(BATTLE_OPEN_KEY_GAP)
+                _key_gap = (float(BATTLE_Q_DEBUFF_DELAY)
+                            if str(key).lower() == "q"
+                            else float(BATTLE_OPEN_KEY_GAP))
+                st["battle_next_at"] = now + _key_gap
         else:  # repeat
             # v3.1: 추적 주기가 됐으면 미니맵 재판정 + HP 바 확인으로
             # 커서를 목표 무리 최신 위치로 옮긴 뒤 키를 보냅니다.
@@ -6556,3 +6568,4 @@ if __name__ == "__main__":
             pass
         ctypes.windll.user32.MessageBoxW(0, "오류가 발생했습니다.\n(noritool_error.log 에도 저장됨)\n\n" + text[-1200:],
                                          "NoriTool 오류", 0x10)
+
