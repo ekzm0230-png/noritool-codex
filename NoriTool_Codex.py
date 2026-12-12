@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NoriTool — Codex 수정본 v4.0.6
+NoriTool — Codex 수정본 v4.0.7
 ========================================
 핵심 동작과 UI를 하나의 파일로 합친 Codex 독립판입니다.
 앞으로는 이 파일 하나만 교체하면 됩니다. config.json, monsters/ alerts/ items/
@@ -24,6 +24,7 @@ v3.1 전투 모드 (거북궁사 기준, 설정 서랍에서 끌 수 있음):
      4부대 이상: E -> F1 -> 1 -> Q -> 몬스터 무리 위에서 E·R 반복
   Q 입력 뒤 디버프가 적용될 시간을 둔 다음 공격 키를 보냅니다.
   마지막 잔몹 1마리만 남고 다른 목표가 없을 때 일정 시간 정체되면 퇴각합니다.
+  필드 포만감은 게이지가 약 10% 남았을 때 미리 채웁니다.
   목표 무리 주변의 HP 바(빨간색 -> 피해 입으면 흰색으로 바뀌어 사라짐)가
   연속 확인에서 없어지면 다 죽은 것으로 보고 다음 무리로 커서를 옮깁니다.
   키를 누르기 전마다 전투 화면인지 다시 확인하고, 필드로 돌아오면 즉시 멈춥니다.
@@ -89,7 +90,7 @@ except Exception:
     keyboard = None
 
 # ---------------- 설정 ----------------
-VERSION = "v4.0.6"               # Codex 수정본: 단독 잔몹 퇴각, Q 디버프 대기
+VERSION = "v4.0.7"               # Codex 수정본: 포만감 10% 선제 보충
 AUTO_UPDATE = True               # 시작할 때 Codex 전용 GitHub Release에서 새 버전을 확인 (config.json에서 끌 수 있음)
 AUTO_START = False                # v3.7 원클릭: 켜면 자동으로 사냥 시작 (config.json에서 끌 수 있음)
 UPDATE_REPOSITORY = "ekzm0230-png/noritool-codex"  # Codex 전용 중립 저장소
@@ -110,6 +111,7 @@ TEMPLATE_SCALES = (0.6, 0.75, 0.9, 1.05, 1.2, 1.35, 1.5, 1.65, 1.8, 2.0)  # v3.7
 # 좌측 하단 게이지 감시 (창 크기 대비 비율: 왼쪽, 위, 오른쪽, 아래)
 GAUGE_ROI_RATIO = (0.06, 0.855, 0.22, 0.905)  # v3.7.7 diag5 실측 바(91~169,695~702) 포함하게 확대
 GAUGE_GREEN_MIN = 20           # 초록 픽셀이 이 수보다 적으면 게이지가 없어진 것으로 판단
+GAUGE_LOW_THRESHOLD_PX = 80   # 1024x768 기준: 채워진 샘플 784px의 약 10%에서 선제 보충
 GAUGE_KEYS = ("alt", "1")      # 게이지가 없어지면 누를 키 조합
 GAUGE_KEY_METHOD = "scancode"  # v2.2: 키를 보내는 방법. "scancode"(기본) / "vk" / "keyboard" / "pyautogui".
                                # 게임이 DirectInput/하드웨어 스캔 코드를 읽으면 가상 키(VK)만으로는
@@ -433,7 +435,7 @@ _CONFIG_KEYS = [
     "AUTO_UPDATE", "AUTO_START", "WINDOW_TITLE", "TEMPLATE_DIR", "TARGET_NAME", "THRESHOLD", "ROI_RATIO",
     "WINDOW_PROFILES", "STUCK_ALERT_MIN", "BANJASA_BATTLE_MAX_SEC",
     "SCAN_INTERVAL", "SAME_SPOT_COOLDOWN", "SAME_SPOT_RADIUS", "CLICK_JITTER",
-    "TEMPLATE_W", "TEMPLATE_H", "TEMPLATE_SCALES", "GAUGE_ROI_RATIO", "GAUGE_GREEN_MIN", "GAUGE_KEYS",
+    "TEMPLATE_W", "TEMPLATE_H", "TEMPLATE_SCALES", "GAUGE_ROI_RATIO", "GAUGE_GREEN_MIN", "GAUGE_LOW_THRESHOLD_PX", "GAUGE_KEYS",
     "GAUGE_KEY_METHOD",
     "GAUGE_PRESS_COUNT", "GAUGE_PRESS_HOLD", "GAUGE_PRESS_GAP", "GAUGE_MIN_INTERVAL",
     "GAUGE_FIRE_WITHOUT_ARM", "GAUGE_MAX_RETRY", "GAUGE_RETRY_COOLDOWN",
@@ -2849,6 +2851,13 @@ def gauge_green_count(frame):
     mask = cv2.bitwise_or(mask, green_dom)
     return int(cv2.countNonZero(mask)), (x1, y1, x2, y2)
 
+
+def gauge_low_threshold(frame):
+    """화면 크기에 맞춘 포만감 10% 선제 보충 기준 픽셀 수를 반환합니다."""
+    h, w = frame.shape[:2]
+    scale = (float(w) / 1024.0) * (float(h) / 768.0)
+    return max(int(GAUGE_GREEN_MIN), int(round(float(GAUGE_LOW_THRESHOLD_PX) * scale)))
+
 def is_battle_frame(frame, in_battle=False, pending=False):
     """전투 화면 판정 (v3.8.6 히스테리시스, v4.0.4 진입 보조).
     진입: 검정 비율 >= BATTLE_BLACK_RATIO. 단 우클릭 후 진입 대기 중에는
@@ -3031,8 +3040,9 @@ def press_gauge_keys(win, gui_hwnd=None):
             _frame, _l, _t = grab(win)
             green, _roi = gauge_green_count(_frame)
             result["green_after"] = green
-            result["filled_after"] = green >= GAUGE_GREEN_MIN
-            log_event("", f"게이지 채움 확인: 초록 {green}개 (기준 {GAUGE_GREEN_MIN}) -> "
+            _fill_min = gauge_low_threshold(_frame)
+            result["filled_after"] = green > _fill_min
+            log_event("", f"게이지 채움 확인: 초록 {green}개 (유지 기준 {_fill_min}) -> "
                           f"{'찼습니다' if result['filled_after'] else '아직 비어 있습니다'}",
                       level="info" if result["filled_after"] else "warning")
         except Exception as _e:
@@ -3860,11 +3870,12 @@ def check_gauge():
     roi = frame[y1:y2, x1:x2]
     if roi.size:
         cv2.imencode(".png", roi)[1].tofile("gauge_roi.png")
-    state_txt = "있음" if count >= GAUGE_GREEN_MIN else "없음"
+    _fill_min = gauge_low_threshold(frame)
+    state_txt = "충분" if count > _fill_min else "10% 이하 · 보충 대상"
     print(f"[F6] 창 크기 {w}x{h} / 게이지 ROI 좌표 ({x1}, {y1})-({x2}, {y2}) "
           f"크기 {x2 - x1}x{y2 - y1}px / 비율 {GAUGE_ROI_RATIO}")
     print(f"[F6] HSV 범위 {GAUGE_HSV_LOW} ~ {GAUGE_HSV_HIGH} (게이지 초록색으로 보는 범위)")
-    print(f"[F6] 초록 픽셀 {count}개 (기준 {GAUGE_GREEN_MIN}) -> 게이지 {state_txt}, "
+    print(f"[F6] 초록 픽셀 {count}개 (보충 기준 {_fill_min} 초과) -> 포만감 {state_txt}, "
           f"gauge_debug.png + gauge_roi.png 저장")
     print(f"[F6] 검정 비율 {black_ratio(frame):.0%} (전투 화면 기준 {BATTLE_BLACK_RATIO:.0%} 이상)")
     # v3.0: 미니맵 부대 판정 진단. 전투 화면에서 누르면 판정 결과와
@@ -4065,7 +4076,8 @@ def main():
 
         # 게이지 감시: 한 번 게이지를 확인한 뒤에만 작동, 없어지면 키 입력
         count, _roi = gauge_green_count(frame)
-        if count >= GAUGE_GREEN_MIN:
+        _fill_min = gauge_low_threshold(frame)
+        if count > _fill_min:
             if not state["armed"]:
                 log_event("#1", f"게이지 감시 시작 (초록 픽셀 {count}개)")
             state["armed"] = True
@@ -4091,7 +4103,7 @@ def main():
                 re_frame, _l, _t = grab(win)  # 키를 누르기 직전에 전투 화면인지 한 번 더 확인
                 if is_battle_frame(re_frame, state.get("in_battle")):
                     continue
-                log_event("#1", f"게이지 없음 (초록 픽셀 {count}개) -> {'+'.join(GAUGE_KEYS)} x{GAUGE_PRESS_COUNT}")
+                log_event("#1", f"포만감 10% 이하 (초록 픽셀 {count}/{_fill_min}) -> {'+'.join(GAUGE_KEYS)} x{GAUGE_PRESS_COUNT}")
                 _res = press_gauge_keys(win)
                 # (v2.6) "실패"는 입력이 게임에 닿지 않은 경우에만 셉니다. 키를 보냈는데
                 # 게이지가 안 찬 것은 실패가 아니라 음식이 없거나 채워지는 중일 수 있어,
@@ -5717,17 +5729,18 @@ class Engine:
         gauge_txt = "게이지 꺼짐"
         if self.gauge_on:
             count, _roi = gauge_green_count(frame)
-            present = count >= GAUGE_GREEN_MIN
+            _fill_min = gauge_low_threshold(frame)
+            present = count > _fill_min
             st["gauge_empty"] = not present
-            gauge_txt = f"게이지 {'있음' if present else '없음'}({count})"
+            gauge_txt = f"포만감 {'충분' if present else '낮음'}({count}/{_fill_min})"
             if present:
                 if st.get("gauge_after_battle"):
                     st["gauge_after_battle"] = False
-                    log_event(tag, f"전투 후 게이지 확인: 있음 ({count}개)")
+                    log_event(tag, f"전투 후 포만감 확인: 충분 ({count}개)")
                 st["gauge_empty_streak"] = 0
                 st["gauge_empty_since"] = 0.0
                 if not st["armed"]:
-                    log_event(tag, f"게이지 감시 시작 (초록 픽셀 {count}개)")
+                    log_event(tag, f"포만감 감시 시작 (초록 픽셀 {count}개)")
                 st["armed"] = True
                 st["fails"] = 0
                 st["warned"] = False
@@ -5743,7 +5756,7 @@ class Engine:
                     st["gauge_empty_since"] = time.time()
                 st["gauge_empty_streak"] = st.get("gauge_empty_streak", 0) + 1
                 if time.time() - st["dbg"] > 3:
-                    log_event(tag, f"게이지 확인: 초록 {count}개 (기준 {GAUGE_GREEN_MIN}) "
+                    log_event(tag, f"포만감 확인: 초록 {count}개 (보충 기준 {_fill_min}) "
                                   f"즉시채움={GAUGE_FIRE_WITHOUT_ARM} 실패횟수={st['fails']} "
                                   f"안참횟수={st.get('no_fill_cycles', 0)}")
                     st["dbg"] = time.time()
@@ -5786,7 +5799,7 @@ class Engine:
                         # 결과를 보고 로그를 남깁니다. 활성화 실패면 키를 보내지 않습니다.
                         if st.get("gauge_after_battle"):
                             st["gauge_after_battle"] = False
-                            log_event(tag, "전투 후 게이지 확인: 없음 -> 채웁니다")
+                            log_event(tag, "전투 후 포만감 10% 이하 -> 미리 채웁니다")
                         self.wstat(idx, "게이지 채우는 중", ACCENT, gauge_txt)
                         _res = press_gauge_keys(win, gui_hwnd=getattr(self, "gui_hwnd", None))
                         # (v2.6) "실패"는 입력이 게임에 닿지 않은 경우에만 셉니다.
@@ -5838,8 +5851,8 @@ class Engine:
                             st["fails"] = 0
                             st["warned"] = False
                             st["no_fill_cycles"] = st.get("no_fill_cycles", 0) + 1
-                            log_event(tag, f"게이지 없음 -> {'+'.join(GAUGE_KEYS)} x{GAUGE_PRESS_COUNT} "
-                                          f"(스캔 코드 {_res.get('scancode', 0)}회) 보냈으나 아직 비어 있음 "
+                            log_event(tag, f"포만감 낮음 -> {'+'.join(GAUGE_KEYS)} x{GAUGE_PRESS_COUNT} "
+                                          f"(스캔 코드 {_res.get('scancode', 0)}회) 보냈으나 아직 기준 미달 "
                                           f"({_res.get('green_after', 0)}개, {st['no_fill_cycles']}회째)")
                             if st["no_fill_cycles"] >= GAUGE_MAX_RETRY and not st.get("no_fill_warned"):
                                 log_event(tag, "키를 보냈는데도 게이지가 안 찹니다. 음식(밥)이 "
@@ -5873,7 +5886,7 @@ class Engine:
 
         if (self.gauge_on and st.get("gauge_empty")
                 and time.time() < st.get("gauge_block_until", 0.0)):
-            self.wstat(idx, "게이지 없음 · 채움 대기", RED,
+            self.wstat(idx, "포만감 낮음 · 채움 대기", RED,
                        f"{pname} · {gauge_txt} · 음식/alt+1 확인")
             return "ok"
 
@@ -6523,10 +6536,10 @@ class App:
                     _cell, _var, pill, det, bar, _prof = self.cells[idx]
                     pill.config(text=text, bg=color)
                     det.config(text=detail)
-                    # v2.5: 게이지 색줄 — 게이지 있음 초록, 없음 주황, 전투/팝업은 상태색
-                    if "게이지 있음" in detail:
+                    # v2.5: 포만감 색줄 — 충분 초록, 낮음 주황, 전투/팝업은 상태색
+                    if "포만감 충분" in detail:
                         bar.config(bg=GREEN)
-                    elif "게이지 없음" in detail:
+                    elif "포만감 낮음" in detail:
                         bar.config(bg=ORANGE)
                     elif text in ("전투 중", "재개 대기"):
                         bar.config(bg=ORANGE)
